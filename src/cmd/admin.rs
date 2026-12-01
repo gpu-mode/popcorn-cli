@@ -61,7 +61,7 @@ pub enum AdminAction {
     },
     /// Update problems from a GitHub repository (mirrors Discord /admin update-problems)
     UpdateProblems {
-        /// Problem set name (e.g., "nvidia", "pmpp_v2"). If not specified, updates all.
+        /// Problem set name (e.g., "nvidia", "pmpp_v3"). If not specified, updates all.
         #[arg(long)]
         problem_set: Option<String>,
 

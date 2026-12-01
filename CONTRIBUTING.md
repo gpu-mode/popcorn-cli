@@ -96,7 +96,7 @@ uv run python main.py --api-only
 curl -X POST "http://localhost:8000/admin/update-problems" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"problem_set": "pmpp_v2"}'
+  -d '{"problem_set": "pmpp_v3"}'
 ```
 
 **Step 3: Configure CLI for local testing**:
@@ -113,12 +113,12 @@ echo "cli_id: test-cli-id-123" > ~/.popcorn.yaml
 export POPCORN_API_URL=http://localhost:8000
 
 # Test submissions commands
-cargo run --release -- submissions list --leaderboard vectoradd_v2
+cargo run --release -- submissions list --leaderboard vectoradd_v3
 cargo run --release -- submissions show <ID>
 cargo run --release -- submissions delete <ID>
 
 # Test actual submission (requires Modal account for GPU execution)
-cargo run --release -- submit solution.py --gpu H100 --leaderboard vectoradd_v2 --mode test
+cargo run --release -- submit solution.py --gpu H100 --leaderboard vectoradd_v3 --mode test
 ```
 
 **Step 5: Restore original config**:
