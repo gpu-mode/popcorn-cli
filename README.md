@@ -253,6 +253,16 @@ popcorn reregister discord
 popcorn reregister github
 ```
 
+### Display Name
+
+Change the name shown on leaderboards and charts, including past entries:
+
+```bash
+popcorn rename "New Name"
+```
+
+Each account has three successful name changes in total. Names must contain 1–32 printable characters after trimming spaces. Invalid names and reusing your current name do not use a change. The command shows your new name and remaining changes.
+
 ### File Directives
 
 You can embed default settings directly in your solution files:
