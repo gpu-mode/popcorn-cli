@@ -408,6 +408,45 @@ pub async fn fetch_gpus(client: &Client, leaderboard: &str) -> Result<Vec<GpuIte
     Ok(gpu_items)
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct UserProfile {
+    pub display_name: Option<String>,
+    pub renames_remaining: u32,
+}
+
+/// Rename the authenticated user's display name on leaderboards and charts.
+pub async fn rename_user(client: &Client, display_name: &str) -> Result<UserProfile> {
+    let base_url =
+        env::var("POPCORN_API_URL").map_err(|_| anyhow!("POPCORN_API_URL is not set"))?;
+    let resp = client
+        .patch(format!("{}/user/profile", base_url.trim_end_matches('/')))
+        .json(&serde_json::json!({ "display_name": display_name }))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let error_text = resp.text().await?;
+        let detail = serde_json::from_str::<Value>(&error_text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("detail")
+                    .or_else(|| value.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        return Err(anyhow!(
+            "Server returned status {}: {}",
+            status,
+            detail.unwrap_or(error_text)
+        ));
+    }
+    resp.json()
+        .await
+        .map_err(|error| anyhow!("Failed to parse profile response: {}", error))
+}
+
 /// Get the authenticated user's submissions
 pub async fn get_user_submissions(
     client: &Client,
@@ -2154,6 +2193,64 @@ mod tests {
         }
 
         String::from_utf8(request).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rename_uses_existing_auth_and_preserves_server_limit_error() {
+        let _env_guard = ENV_LOCK.lock().await;
+        let original = std::env::var("POPCORN_API_URL").ok();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var(
+            "POPCORN_API_URL",
+            format!("http://{}/", listener.local_addr().unwrap()),
+        );
+        let server = tokio::spawn(async move {
+            for (status, body, requested_name) in [
+                (
+                    "200 OK",
+                    r#"{"user_id":"123","display_name":"New Name","renames_remaining":2}"#,
+                    " New Name ",
+                ),
+                (
+                    "403 Forbidden",
+                    r#"{"detail":"You have used all 3 display name changes."}"#,
+                    "Fourth Name",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut stream).await;
+                let (headers, request_body) = request.split_once("\r\n\r\n").unwrap();
+                assert!(headers.starts_with("PATCH /user/profile HTTP/1.1\r\n"));
+                assert!(headers
+                    .to_ascii_lowercase()
+                    .contains("x-popcorn-cli-id: test-user"));
+                assert!(headers
+                    .to_ascii_lowercase()
+                    .contains("content-type: application/json"));
+                assert_eq!(
+                    serde_json::from_str::<Value>(request_body).unwrap(),
+                    serde_json::json!({"display_name": requested_name})
+                );
+                stream.write_all(format!(
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status, body.len(), body,
+                ).as_bytes()).await.unwrap();
+            }
+        });
+        let client = create_client(Some("test-user".to_string())).unwrap();
+        let renamed = rename_user(&client, " New Name ").await;
+        let limited = rename_user(&client, "Fourth Name").await;
+        server.await.unwrap();
+        match original {
+            Some(value) => std::env::set_var("POPCORN_API_URL", value),
+            None => std::env::remove_var("POPCORN_API_URL"),
+        }
+        let profile = renamed.unwrap();
+        assert_eq!(profile.display_name.as_deref(), Some("New Name"));
+        assert_eq!(profile.renames_remaining, 2);
+        let error = limited.unwrap_err().to_string();
+        assert!(error.contains("403 Forbidden"));
+        assert!(error.contains("You have used all 3 display name changes."));
     }
 
     #[tokio::test]

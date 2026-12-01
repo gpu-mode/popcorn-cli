@@ -138,6 +138,11 @@ enum Commands {
         #[command(subcommand)]
         provider: AuthProvider,
     },
+    /// Change your leaderboard and chart display name (three lifetime changes per account)
+    Rename {
+        /// New display name; quote names containing spaces
+        display_name: String,
+    },
     Submit {
         /// Optional: Path to the solution file (can also be provided as a top-level argument)
         filepath: Option<String>,
@@ -212,6 +217,22 @@ pub async fn execute(cli: Cli) -> Result<()> {
                 AuthProvider::Github => "github",
             };
             auth::run_auth(false, provider_str).await
+        }
+        Some(Commands::Rename { display_name }) => {
+            let config = load_config()?;
+            let cli_id = config.cli_id.ok_or_else(|| {
+                anyhow!("cli_id not found in config. Please run `popcorn register` first.")
+            })?;
+            let client = service::create_client(Some(cli_id))?;
+            let profile = service::rename_user(&client, &display_name).await?;
+            let name = profile
+                .display_name
+                .ok_or_else(|| anyhow!("Server returned no display name"))?;
+            println!(
+                "Display name updated to \"{}\". {} changes remaining.",
+                name, profile.renames_remaining
+            );
+            Ok(())
         }
         Some(Commands::Submit {
             filepath,
@@ -434,6 +455,16 @@ fn is_profile_mode(mode: Option<&str>) -> bool {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    #[test]
+    fn rename_accepts_a_quoted_display_name_and_requires_it() {
+        let cli = Cli::try_parse_from(["popcorn", "rename", "New Name"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Rename { display_name }) if display_name == "New Name"
+        ));
+        assert!(Cli::try_parse_from(["popcorn", "rename"]).is_err());
+    }
 
     #[tokio::test]
     async fn local_rejects_profile_mode_inherited_from_top_level() {
