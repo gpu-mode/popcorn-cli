@@ -68,7 +68,7 @@ impl App {
             ),
             SubmissionModeItem::new(
                 "Profile".to_string(),
-                "Profile the solution using Nsight Compute (NVIDIA) or rocPROF (AMD). Downloads profiling data to current directory.".to_string(),
+                "Profile on supported non-Modal GPUs (AMD rocPROF or GitHub NVIDIA NCU). Modal NCU profiling is currently disabled.".to_string(),
                 "profile".to_string(),
             ),
         ];
@@ -720,11 +720,6 @@ pub async fn run_submit_plain(
                 None
             }
         })
-        .or_else(|| {
-            mode.as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("profile"))
-                .then(|| "B200".to_string())
-        })
         .ok_or_else(|| anyhow!("GPU not specified. Use --gpu flag or add GPU directive to file"))?;
 
     let final_leaderboard = leaderboard
@@ -766,17 +761,6 @@ pub async fn run_submit_plain(
             Some(Box::new(|msg| {
                 eprintln!("{}", msg);
             })),
-        )
-        .await?
-    } else if final_mode.eq_ignore_ascii_case("profile") {
-        service::profile_solution(
-            &client,
-            &file_to_submit,
-            &file_content,
-            &final_leaderboard,
-            &final_gpu,
-            &profile_options,
-            Some(Box::new(|msg| eprintln!("{}", msg))),
         )
         .await?
     } else {

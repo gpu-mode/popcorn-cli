@@ -19,16 +19,7 @@ Run a correctness test:
 popcorn submit --leaderboard qr_v2 --gpu B200 --mode test submission.py
 ```
 
-Profile the first benchmark shape with Nsight Compute:
-
-```bash
-popcorn register discord
-popcorn submit --leaderboard qr_v2 --profile --benchmark-index 0 submission.py
-```
-
-The CLI downloads a `.zip` and extracts `ncu-details.txt`, `ncu-details.csv`,
-and the optional `profile.ncu-rep` GUI report. See [profiling.md](profiling.md)
-for the complete QR v2 profiling flow.
+> **Note:** Hosted NCU profiling on Modal is currently disabled. See [profiling.md](profiling.md) for `--profile-brev` (explicit Brev profiler) and non-Modal profiling options.
 
 Submit to the leaderboard:
 
