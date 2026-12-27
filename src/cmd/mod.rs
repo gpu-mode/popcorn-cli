@@ -62,10 +62,6 @@ pub struct Cli {
     #[arg(long)]
     pub mode: Option<String>,
 
-    /// Profile with Nsight Compute through GPU Mode (default GPU: B200).
-    #[arg(long, conflicts_with = "profile_brev")]
-    pub profile: bool,
-
     /// Profile on the hosted GPU Mode Brev B200 and save Nsight Compute artifacts locally.
     /// Requires POPCORN_BREV_PROFILER_URL, or BREV_PROFILER_URL as a fallback.
     #[arg(long)]
@@ -159,10 +155,6 @@ enum Commands {
         #[arg(long)]
         mode: Option<String>,
 
-        /// Profile with Nsight Compute through GPU Mode (default GPU: B200).
-        #[arg(long, conflicts_with = "profile_brev")]
-        profile: bool,
-
         /// Profile on the hosted GPU Mode Brev B200 and save Nsight Compute artifacts locally.
         /// Requires POPCORN_BREV_PROFILER_URL, or BREV_PROFILER_URL as a fallback.
         #[arg(long)]
@@ -240,7 +232,6 @@ pub async fn execute(cli: Cli) -> Result<()> {
             leaderboard,
             mode,
             profile_brev,
-            profile,
             local,
             profile_options,
             output,
@@ -249,12 +240,9 @@ pub async fn execute(cli: Cli) -> Result<()> {
             // Use filepath from Submit command first, fallback to top-level filepath
             let final_filepath = filepath.or(cli.filepath);
             let profile_brev = profile_brev || cli.profile_brev;
-            let profile = profile || cli.profile;
             let local = local || cli.local;
-            if (profile_brev && (profile || local)) || (local && profile) {
-                return Err(anyhow!(
-                    "Profiling uses the hosted service; --local cannot be combined with profiling, and --profile conflicts with --profile-brev"
-                ));
+            if profile_brev && local {
+                return Err(anyhow!("--profile-brev cannot be combined with --local"));
             }
             let profile_options = profile_options.merge(cli.profile_options);
             let final_gpu = if profile_brev {
@@ -262,15 +250,17 @@ pub async fn execute(cli: Cli) -> Result<()> {
             } else {
                 gpu.clone().or(cli.gpu.clone())
             };
-            let final_mode = if profile_brev || profile {
+            let final_mode = if profile_brev {
                 Some("profile".to_string())
             } else {
                 mode.clone().or(cli.mode.clone())
             };
 
-            profile_options.validate(final_mode.as_deref())?;
+            profile_options.validate(profile_brev)?;
             if local && is_profile_mode(final_mode.as_deref()) {
-                return Err(anyhow!("Profiling uses the hosted service; omit --local"));
+                return Err(anyhow!(
+                    "Local Modal mode does not support profiling; omit --local"
+                ));
             }
             if local {
                 submit::run_submit_local(
@@ -367,7 +357,6 @@ pub async fn execute(cli: Cli) -> Result<()> {
         None => {
             // Check if any of the submission-related flags were used at the top level
             if !cli.profile_brev
-                && !cli.profile
                 && !is_profile_mode(cli.mode.as_deref())
                 && !cli.local
                 && (cli.gpu.is_some() || cli.leaderboard.is_some() || cli.mode.is_some())
@@ -380,14 +369,16 @@ pub async fn execute(cli: Cli) -> Result<()> {
 
             // Handle the case where only a filepath is provided (for backward compatibility)
             if let Some(top_level_filepath) = cli.filepath {
-                let mode = if cli.profile || cli.profile_brev {
+                let mode = if cli.profile_brev {
                     Some("profile".to_string())
                 } else {
                     cli.mode
                 };
-                cli.profile_options.validate(mode.as_deref())?;
+                cli.profile_options.validate(cli.profile_brev)?;
                 if cli.local && is_profile_mode(mode.as_deref()) {
-                    return Err(anyhow!("Profiling uses the hosted service; omit --local"));
+                    return Err(anyhow!(
+                        "Local Modal mode does not support profiling; omit --local"
+                    ));
                 }
                 if cli.local {
                     submit::run_submit_local(
@@ -482,39 +473,53 @@ mod profile_tests {
     }
 
     #[test]
-    fn profile_flags_accept_filters_at_both_entry_points() {
+    fn profile_brev_accepts_filters_and_hosted_profile_flag_is_removed() {
         for prefix in [vec!["popcorn"], vec!["popcorn", "submit"]] {
-            for flag in ["--profile", "--profile-brev"] {
-                let mut args = prefix.clone();
-                args.extend([
-                    "submission.py",
-                    flag,
-                    "--benchmark-index",
-                    "3",
-                    "--ncu-kernel-name",
-                    "regex:custom",
-                    "--ncu-launch-count",
-                    "2",
-                ]);
-                assert!(Cli::try_parse_from(args).is_ok());
-            }
+            let mut args = prefix.clone();
+            args.extend([
+                "submission.py",
+                "--profile-brev",
+                "--benchmark-index",
+                "3",
+                "--ncu-kernel-name",
+                "regex:custom",
+                "--ncu-launch-count",
+                "2",
+            ]);
+            assert!(Cli::try_parse_from(args).is_ok());
+
+            let mut removed = prefix;
+            removed.extend(["submission.py", "--profile"]);
+            assert!(Cli::try_parse_from(removed).is_err());
         }
         assert!(Cli::try_parse_from([
             "popcorn",
             "submit",
             "submission.py",
-            "--profile",
-            "--profile-brev"
-        ])
-        .is_err());
-        assert!(Cli::try_parse_from([
-            "popcorn",
-            "submit",
-            "submission.py",
-            "--profile",
+            "--profile-brev",
             "--ncu-kernel-name-base",
             "invalid"
         ])
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn ncu_capture_options_rejected_without_profile_brev() {
+        let cli = Cli::try_parse_from([
+            "popcorn",
+            "submit",
+            "submission.py",
+            "--leaderboard",
+            "qr_v2",
+            "--gpu",
+            "MI300",
+            "--mode",
+            "profile",
+            "--benchmark-index",
+            "0",
+        ])
+        .unwrap();
+        let error = execute(cli).await.unwrap_err().to_string();
+        assert!(error.contains("--profile-brev"));
     }
 }

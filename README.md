@@ -5,42 +5,6 @@ A command-line interface tool for submitting solutions to the [gpumode.com](http
 
 Tested on linux and mac but should just work on Windows as well.
 
-## New: Nsight Compute Profiling
-
-Profile submissions through GPU Mode (B200 by default).
-Use your normal Popcorn registration. `--profile` and `--mode profile` submit
-through GPU Mode and save NCU reports locally; no provider account or SDK is
-needed. Use `--profile-brev` to explicitly select the Brev service.
-See [docs/profiling.md](docs/profiling.md) for a complete copy-paste flow.
-
-Quick QR v2 example:
-
-```bash
-curl -O https://raw.githubusercontent.com/gpu-mode/reference-kernels/main/problems/linalg/qr_v2/submission.py
-popcorn submit submission.py --leaderboard qr_v2 --profile --benchmark-index 0 --no-tui
-```
-
-Quick `eigh` dense row example:
-
-```bash
-curl -O https://raw.githubusercontent.com/gpu-mode/reference-kernels/main/problems/linalg/eigh_py/submission.py
-popcorn submit submission.py --leaderboard eigh --profile --benchmark-index 3 --no-tui
-```
-
-Quick `cholesky` example:
-
-```bash
-curl -O https://raw.githubusercontent.com/gpu-mode/reference-kernels/main/problems/linalg/cholesky_py/submission.py
-popcorn submit submission.py --leaderboard cholesky --profile --benchmark-index 0 --no-tui
-```
-
-The CLI downloads and extracts `ncu-details.txt` and `ncu-details.csv` for
-agent-readable analysis. It also extracts the optional `.ncu-rep` GUI report which you can open in Nsight Compute:
-
-```bash
-open -a "NVIDIA Nsight Compute" popcorn-profile-<run>/profile-0/profile.ncu-rep
-```
-
 ## [NEW] Submit To The Linear Algebra Competition
 
 The first linear algebra problem is batched QR on B200. See the short guide: [docs/linalg-qr-b200.md](docs/linalg-qr-b200.md).
@@ -138,15 +102,6 @@ popcorn submit solution.py
 # Direct submission with all options
 popcorn submit --leaderboard grayscale_v3 --gpu A100 --mode leaderboard solution.py
 
-# Nsight Compute profile through GPU Mode (B200 by default)
-popcorn submit --leaderboard qr_v2 --profile solution.py
-
-# Profile one QR v2 benchmark shape
-popcorn submit --leaderboard qr_v2 --profile --benchmark-index 0 solution.py
-
-# Profile one eigh benchmark shape
-popcorn submit --leaderboard eigh --profile --benchmark-index 3 solution.py
-
 # Plain output mode (no TUI, good for CI/scripts)
 popcorn submit --no-tui --leaderboard grayscale_v3 --gpu A100 --mode test solution.py
 
@@ -199,7 +154,7 @@ if either lookup fails, it stops instead of risking a stale cached image.
 - `test` - Quick test run to check correctness
 - `benchmark` - Benchmark your solution (no leaderboard impact)
 - `leaderboard` - Official ranked submission
-- `profile` - Profile with Nsight Compute through GPU Mode (default GPU: B200)
+- `profile` - Profile on supported non-Modal GPUs (AMD rocPROF / GitHub NVIDIA NCU); Modal NCU profiling is currently disabled (see [docs/profiling.md](docs/profiling.md) for `--profile-brev`)
 
 ### Submissions
 
