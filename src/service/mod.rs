@@ -11,7 +11,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::time::sleep;
+use tokio::time::{sleep, Instant};
 use zip::ZipArchive;
 
 use crate::models::{
@@ -21,6 +21,44 @@ use crate::models::{
 
 const SUBMISSION_POLL_INTERVAL_SECONDS: u64 = 5;
 const SUBMISSION_POLL_TIMEOUT_SECONDS: u64 = 60 * 60;
+
+struct PollTimer {
+    started: Instant,
+    target: String,
+}
+
+impl PollTimer {
+    fn new(target: String) -> Self {
+        Self {
+            started: Instant::now(),
+            target,
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        Duration::from_secs(SUBMISSION_POLL_TIMEOUT_SECONDS).saturating_sub(self.started.elapsed())
+    }
+
+    fn request_timeout(&self) -> Result<Duration> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Err(anyhow!(
+                "Timed out waiting for {} after {} seconds",
+                self.target,
+                SUBMISSION_POLL_TIMEOUT_SECONDS
+            ));
+        }
+        Ok(remaining.min(Duration::from_secs(30)))
+    }
+
+    async fn wait(&self) {
+        sleep(
+            self.remaining()
+                .min(Duration::from_secs(SUBMISSION_POLL_INTERVAL_SECONDS)),
+        )
+        .await;
+    }
+}
 
 /// Parse a run's `score` field, which the server may send either as a JSON
 /// number or as a JSON string (e.g. `0.0033` or `"0.0033"`). A plain
@@ -518,12 +556,20 @@ pub async fn get_user_submissions(
 
 /// Get a specific submission by ID (with code)
 pub async fn get_user_submission(client: &Client, submission_id: i64) -> Result<SubmissionDetails> {
+    get_user_submission_with_timeout(client, submission_id, Duration::from_secs(30)).await
+}
+
+async fn get_user_submission_with_timeout(
+    client: &Client,
+    submission_id: i64,
+    timeout: Duration,
+) -> Result<SubmissionDetails> {
     let base_url =
         env::var("POPCORN_API_URL").map_err(|_| anyhow!("POPCORN_API_URL is not set"))?;
 
     let resp = client
         .get(format!("{}/user/submissions/{}", base_url, submission_id))
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .send()
         .await?;
 
@@ -801,17 +847,17 @@ pub async fn profile_brev_solution<P: AsRef<Path>>(
         ));
     }
 
-    let mut elapsed = 0;
+    let timer = PollTimer::new(format!("profile job {job_id}"));
     loop {
         let resp = match client
             .get(format!("{}/jobs/{}", base_url, job_id))
-            .timeout(Duration::from_secs(30))
+            .timeout(timer.request_timeout()?)
             .send()
             .await
         {
             Ok(resp) => resp,
             Err(err) => {
-                if elapsed >= SUBMISSION_POLL_TIMEOUT_SECONDS {
+                if timer.remaining().is_zero() {
                     return Err(err.into());
                 }
                 if let Some(ref cb) = on_log {
@@ -820,8 +866,7 @@ pub async fn profile_brev_solution<P: AsRef<Path>>(
                         job_id, err
                     ));
                 }
-                sleep(Duration::from_secs(SUBMISSION_POLL_INTERVAL_SECONDS)).await;
-                elapsed += SUBMISSION_POLL_INTERVAL_SECONDS;
+                timer.wait().await;
                 continue;
             }
         };
@@ -843,6 +888,7 @@ pub async fn profile_brev_solution<P: AsRef<Path>>(
         let queue_position = job.get("queue_position").and_then(|v| v.as_i64());
 
         if let Some(ref cb) = on_log {
+            let elapsed = timer.started.elapsed().as_secs();
             match queue_position {
                 Some(pos) => cb(format!(
                     "Profile job {} status: {} (queue position {}, {}s)",
@@ -878,16 +924,7 @@ pub async fn profile_brev_solution<P: AsRef<Path>>(
             _ => {}
         }
 
-        if elapsed >= SUBMISSION_POLL_TIMEOUT_SECONDS {
-            return Err(anyhow!(
-                "Timed out waiting for profile job {} after {} seconds",
-                job_id,
-                SUBMISSION_POLL_TIMEOUT_SECONDS
-            ));
-        }
-
-        sleep(Duration::from_secs(SUBMISSION_POLL_INTERVAL_SECONDS)).await;
-        elapsed += SUBMISSION_POLL_INTERVAL_SECONDS;
+        timer.wait().await;
     }
 }
 
@@ -1149,9 +1186,11 @@ async fn submit_solution_background<P: AsRef<Path>>(
         }
     }
 
-    let mut elapsed = 0;
+    let timer = PollTimer::new(format!("submission {submission_id}"));
     loop {
-        let details = get_user_submission(client, submission_id).await?;
+        let details =
+            get_user_submission_with_timeout(client, submission_id, timer.request_timeout()?)
+                .await?;
         let job_status = details
             .job
             .as_ref()
@@ -1159,6 +1198,7 @@ async fn submit_solution_background<P: AsRef<Path>>(
             .unwrap_or(if details.done { "done" } else { "pending" });
 
         if let Some(ref cb) = on_log {
+            let elapsed = timer.started.elapsed().as_secs();
             match runner_queue_summary(details.runner_queue.as_ref()) {
                 Some(queue_summary) => cb(format!(
                     "Submission {} status: {} - {} ({}s)",
@@ -1201,16 +1241,7 @@ async fn submit_solution_background<P: AsRef<Path>>(
             return format_submission_result(&details, submission_mode);
         }
 
-        if elapsed >= SUBMISSION_POLL_TIMEOUT_SECONDS {
-            return Err(anyhow!(
-                "Timed out waiting for submission {} after {} seconds",
-                submission_id,
-                SUBMISSION_POLL_TIMEOUT_SECONDS
-            ));
-        }
-
-        sleep(Duration::from_secs(SUBMISSION_POLL_INTERVAL_SECONDS)).await;
-        elapsed += SUBMISSION_POLL_INTERVAL_SECONDS;
+        timer.wait().await;
     }
 }
 
@@ -2191,6 +2222,20 @@ mod tests {
         assert!(error.contains("You have used all 3 display name changes."));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn poll_timer_limits_requests_and_sleep_to_the_remaining_budget() {
+        let timer = PollTimer::new("submission 42".into());
+        assert_eq!(timer.request_timeout().unwrap(), Duration::from_secs(30));
+        tokio::time::advance(Duration::from_secs(SUBMISSION_POLL_TIMEOUT_SECONDS - 2)).await;
+        assert_eq!(timer.request_timeout().unwrap(), Duration::from_secs(2));
+        timer.wait().await;
+        assert_eq!(
+            timer.started.elapsed().as_secs(),
+            SUBMISSION_POLL_TIMEOUT_SECONDS
+        );
+        assert!(timer.request_timeout().is_err());
+    }
+
     #[tokio::test]
     async fn test_standard_submission_modes_use_background_results_except_profile() {
         let _env_guard = ENV_LOCK.lock().await;
@@ -2223,6 +2268,10 @@ mod tests {
                         .to_string(),
                     )
                 } else if request_line.starts_with("GET /user/submissions/42") {
+                    // Simulate time spent waiting for a status response.
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(5)).await;
+                    tokio::time::resume();
                     let mode = pending_mode.take().unwrap();
                     let runs = match mode.as_str() {
                         "test" => serde_json::json!([{
@@ -2324,7 +2373,9 @@ mod tests {
         });
 
         let client = create_client(None).unwrap();
+        let (tx, mut logs) = tokio::sync::mpsc::unbounded_channel();
         let submit = |mode| {
+            let tx = tx.clone();
             submit_solution(
                 &client,
                 "solution.py",
@@ -2332,11 +2383,19 @@ mod tests {
                 "test-leaderboard",
                 "H100",
                 mode,
-                None,
+                Some(Box::new(move |line| tx.send(line).unwrap())),
             )
         };
 
         let test_result = submit("test").await.unwrap();
+        let mut status = String::new();
+        while let Ok(line) = logs.try_recv() {
+            if line.starts_with("Submission 42 status:") {
+                status = line;
+            }
+        }
+        assert!(status.starts_with("Submission 42 status: succeeded"));
+        assert!(!status.ends_with("(0s)"), "{status}");
         assert!(
             test_result.find("test-row-one").unwrap() < test_result.find("test-row-two").unwrap()
         );
